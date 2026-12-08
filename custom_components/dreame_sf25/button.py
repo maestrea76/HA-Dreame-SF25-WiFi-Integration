@@ -6,6 +6,7 @@ Solo tienen efecto con un programa en marcha.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.core import HomeAssistant
@@ -15,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DreameSF25ConfigEntry
+from .api import DreameApiError
 from .const import (
     ACTION_WAKE,
     DOMAIN,
@@ -27,6 +29,8 @@ from .const import (
 )
 from .coordinator import DreameSF25Coordinator
 from .control_guard import REMOTE_LID_MAX_TEMPERATURE_C, can_open_lid
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -133,6 +137,17 @@ class DreameSF25Button(CoordinatorEntity[DreameSF25Coordinator], ButtonEntity):
         return True
 
     async def async_press(self) -> None:
+        try:
+            await self._async_send()
+        except DreameApiError as err:
+            _LOGGER.warning(
+                "SF25 %s button failed: %s", self.entity_description.key, err
+            )
+            raise HomeAssistantError(
+                "The Dreame cloud did not confirm the SF25 command"
+            ) from err
+
+    async def _async_send(self) -> None:
         desc = self.entity_description
         if desc.key in ("pause", "resume"):
             data = await self.hass.async_add_executor_job(
@@ -158,7 +173,14 @@ class DreameSF25Button(CoordinatorEntity[DreameSF25Coordinator], ButtonEntity):
                     "The SF25 must be idle, stopped and at most "
                     f"{REMOTE_LID_MAX_TEMPERATURE_C:g} °C before HA opens the lid"
                 )
-        if desc.action is not None:
+        if desc.key == "wake":
+            # The wake RPC can return 80001 although the device does wake up:
+            # only the status read tells whether it worked.
+            if not await self.hass.async_add_executor_job(
+                self.coordinator.client._wake_and_wait
+            ):
+                raise HomeAssistantError("The SF25 did not wake up")
+        elif desc.action is not None:
             siid, aiid = desc.action
             await self.hass.async_add_executor_job(
                 self.coordinator.client.run_action, siid, aiid
