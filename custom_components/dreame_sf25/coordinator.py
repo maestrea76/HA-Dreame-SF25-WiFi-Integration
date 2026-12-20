@@ -39,6 +39,11 @@ _LOGGER = logging.getLogger(__name__)
 # (p.ej. tapa abierta).
 _PUSH_TTL = 20.0
 
+# The cloud sometimes answers a poll with code 80001 (timeout) and succeeds on
+# the next one. Keep the last values for this many consecutive failed polls
+# before marking the entities unavailable.
+_POLL_FAILURES_TOLERATED = 2
+
 
 class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
     """Mantiene el estado del SF25 (push MQTT + sondeo de respaldo)."""
@@ -57,6 +62,7 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
         # evita repetir la parada mientras la temperatura siga alta
         self._safety_tripped = False
         self._push_at: dict[tuple[int, int], float] = {}
+        self._poll_failures = 0
         self.modes = DreameSF25Modes(hass, self, entry.entry_id)
 
     # ------------------------------------------------------------------- push
@@ -89,6 +95,8 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
     @callback
     def _apply_push(self, updates: dict[tuple[int, int], Any]) -> None:
         now = time.monotonic()
+        # a push proves the appliance is reachable again
+        self._poll_failures = 0
         for key in updates:
             self._push_at[key] = now
         data = dict(self.data or {})
@@ -195,8 +203,21 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
             # contrasena rechazada incluso tras un login nuevo: HA pide reautenticar
             raise ConfigEntryAuthFailed(f"Autenticacion rechazada: {err}") from err
         except DreameApiError as err:
-            raise UpdateFailed(f"Error de la nube Dreame: {err}") from err
+            self._poll_failures += 1
+            # without previous data there is nothing to keep
+            if not self.data or self._poll_failures > _POLL_FAILURES_TOLERATED:
+                raise UpdateFailed(f"Error de la nube Dreame: {err}") from err
+            _LOGGER.debug(
+                "Poll failed (%s/%s), keeping the last values: %s",
+                self._poll_failures,
+                _POLL_FAILURES_TOLERATED,
+                err,
+            )
+            # with push down this retries fast instead of at the slow interval
+            self._sync_interval()
+            return self.data
 
+        self._poll_failures = 0
         self._sync_interval()
         # el sondeo confirma el estado completo; el push solo trae lo que cambia
         merged = dict(self.data or {})
