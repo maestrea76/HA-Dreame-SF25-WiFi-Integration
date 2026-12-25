@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import DreameApiError, DreameAuthError, DreameSF25Client
+from .api import DreameApiError, DreameAuthError, DreameCommandTimeout, DreameSF25Client
 from .const import (
     CONF_SAFETY_STOP,
     EVENT_SAFETY_STOP,
@@ -56,6 +56,7 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
         self.mqtt = DreameSF25Mqtt(client, self._handle_push)
         # evita repetir la parada mientras la temperatura siga alta
         self._safety_tripped = False
+        self._command_timeouts = 0
         self._push_at: dict[tuple[int, int], float] = {}
         self.modes = DreameSF25Modes(hass, self, entry.entry_id)
 
@@ -194,9 +195,16 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
         except DreameAuthError as err:
             # contrasena rechazada incluso tras un login nuevo: HA pide reautenticar
             raise ConfigEntryAuthFailed(f"Autenticacion rechazada: {err}") from err
+        except DreameCommandTimeout as err:
+            if self.data and self._command_timeouts < 2:
+                self._command_timeouts += 1
+                self._sync_interval()
+                return self.data
+            raise UpdateFailed(f"Error de la nube Dreame: {err}") from err
         except DreameApiError as err:
             raise UpdateFailed(f"Error de la nube Dreame: {err}") from err
 
+        self._command_timeouts = 0
         self._sync_interval()
         # el sondeo confirma el estado completo; el push solo trae lo que cambia
         merged = dict(self.data or {})
