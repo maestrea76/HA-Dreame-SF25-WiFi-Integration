@@ -52,6 +52,13 @@ class DreameApiError(Exception):
     """Fallo generico de la API."""
 
 
+class DreameCommandTimeout(DreameApiError):
+    """La nube devolvio 80001: el comando caduco."""
+
+
+_COMMAND_TIMEOUT_CODE = 80001
+
+
 class DreameSF25Client:
     """Cliente minimo para el SF25 en la nube de Dreame."""
 
@@ -239,6 +246,10 @@ class DreameSF25Client:
             resp = self._api(self._rpc_path(), body)
             if resp and isinstance(resp.get("data"), dict):
                 return resp["data"].get("result")
+        if resp and resp.get("code") == _COMMAND_TIMEOUT_CODE:
+            raise DreameCommandTimeout(
+                f"RPC {method} sin resultado: {json.dumps(resp)[:200]}"
+            )
         raise DreameApiError(f"RPC {method} sin resultado: {json.dumps(resp)[:200]}")
 
     def get_properties(self, props: list[tuple[int, int]]) -> dict[tuple[int, int], Any]:
