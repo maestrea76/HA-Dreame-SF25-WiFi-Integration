@@ -210,7 +210,8 @@ class DreameSF25Coordinator(DataUpdateCoordinator[dict[tuple[int, int], Any]]):
         merged = dict(self.data or {})
         now = time.monotonic()
         for key, value in data.items():
-            if now - self._push_at.get(key, 0.0) < _PUSH_TTL:
+            pushed_at = self._push_at.get(key)
+            if pushed_at is not None and now - pushed_at < _PUSH_TTL:
                 continue
             merged[key] = value
         self._check_safety(merged)

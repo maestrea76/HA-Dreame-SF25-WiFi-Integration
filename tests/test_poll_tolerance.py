@@ -128,6 +128,11 @@ class PollToleranceTests(unittest.IsolatedAsyncioTestCase):
         self.coordinator.data = data
         return data
 
+    async def test_poll_keeps_values_right_after_boot(self):
+        # time.monotonic() empieza cerca de 0 en un equipo recien arrancado
+        with patch.object(coordinator_module.time, 'monotonic', return_value=5.0):
+            self.assertEqual(await self.poll(), {STATUS: 1})
+
     async def test_first_refresh_timeout_is_reported_at_once(self):
         self.answer = api.DreameCommandTimeout('80001')
         with self.assertRaises(UpdateFailed):
